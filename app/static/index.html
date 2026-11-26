@@ -1,0 +1,464 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>llamaServe</title>
+<link rel="stylesheet" href="/static/style.css">
+<script defer src="/static/app.js"></script>
+<script defer src="/static/vendor/alpine.min.js"></script>
+</head>
+<body x-data="llamaServe()" x-init="init()" :class="'tab-' + tab">
+
+<header class="topbar">
+  <div class="brand">
+    <span class="logo">◆</span> llamaServe
+    <span class="muted small" x-text="llama.version ? llama.version.replace('version: ','b') : ''"></span>
+  </div>
+  <nav class="tabs">
+    <template x-for="t in tabs" :key="t.id">
+      <button :class="{active: tab === t.id}" @click="go(t.id)" x-text="t.label"></button>
+    </template>
+  </nav>
+  <div class="router-pill" :class="routerClass()">
+    <span class="dot"></span>
+    <span x-text="routerLabel()"></span>
+  </div>
+</header>
+
+<div class="banner err" x-show="llama.error" x-cloak>
+  <b>llama-server problem:</b> <span x-text="llama.error"></span> — set the path in <a href="#" @click.prevent="go('settings')">Settings</a>.
+</div>
+<div class="banner err" x-show="router.last_error && !router.running" x-cloak>
+  <span x-text="router.last_error"></span>
+</div>
+<div class="banner warn" x-show="router.restart_needed && router.restart_needed.length" x-cloak>
+  Router settings changed (<span x-text="(router.restart_needed||[]).join(', ')"></span>).
+  <button class="btn sm" @click="routerAction('restart')">Restart router to apply</button>
+</div>
+
+<main>
+
+<!-- ============================================================ DASHBOARD -->
+<section x-show="tab === 'dashboard'">
+  <div class="grid-2">
+    <div class="card">
+      <div class="card-head">
+        <h2>Router</h2>
+        <div class="btn-row">
+          <button class="btn primary" x-show="!router.running && !router.external" @click="routerAction('start')" :disabled="!!busy.router">Start</button>
+          <button class="btn" x-show="router.running" @click="routerAction('restart')" :disabled="!!busy.router">Restart</button>
+          <button class="btn danger" x-show="router.running" @click="routerAction('stop')" :disabled="!!busy.router">Stop</button>
+        </div>
+      </div>
+      <p class="muted small" x-show="router.external">Another server is already listening on this port; llamaServe can load/unload models through it but cannot stop it or show its logs.</p>
+      <dl class="kv">
+        <dt>OpenAI base URL</dt>
+        <dd><code x-text="router.base_url"></code> <button class="link" @click="copy(router.base_url)">copy</button></dd>
+        <dt>API key</dt><dd x-text="settings.api_key ? '•••••• (set)' : 'none (any value works)'"></dd>
+        <dt>Uptime</dt><dd x-text="router.running ? fmtDur(router.uptime) + ' · pid ' + router.pid : '—'"></dd>
+        <dt>Chat UI</dt><dd><button class="link" @click="openUrl(router.url)" :disabled="!router.running && !router.external">open llama.cpp web UI ↗</button></dd>
+      </dl>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h2>System</h2></div>
+      <template x-for="g in gpu.gpus" :key="g.index">
+        <div class="meter-block">
+          <div class="meter-label"><span x-text="g.name"></span><span x-text="mb(g.used_mb) + ' / ' + mb(g.total_mb)"></span></div>
+          <div class="meter">
+            <div class="fill" :style="`width:${pct(g.used_mb, g.total_mb)}%`" :class="pct(g.used_mb,g.total_mb) > 92 ? 'hot' : ''"></div>
+            <div class="ghost" :style="`left:${pct(g.used_mb, g.total_mb)}%;width:${Math.max(0, Math.min(100 - pct(g.used_mb,g.total_mb), pct(unloadedEstimate(), g.total_mb)))}%`" title="estimated VRAM of profiles not loaded yet"></div>
+          </div>
+          <div class="muted small"><span x-text="'GPU ' + (g.util ?? '?') + '% · ' + (g.temp ?? '?') + '°C'"></span>
+            <span x-show="unloadedEstimate()"> · striped = what unloaded profiles would add (≈<span x-text="mb(unloadedEstimate())"></span>)</span></div>
+        </div>
+      </template>
+      <p class="muted small" x-show="!gpu.gpus || !gpu.gpus.length">No NVIDIA GPU detected (nvidia-smi not found).</p>
+      <div class="meter-block">
+        <div class="meter-label"><span>System RAM</span><span x-text="mb(gpu.ram_used_mb) + ' / ' + mb(gpu.ram_total_mb)"></span></div>
+        <div class="meter"><div class="fill alt" :style="`width:${pct(gpu.ram_used_mb, gpu.ram_total_mb)}%`"></div></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="section-head">
+    <h2>Models</h2>
+    <div class="btn-row">
+      <button class="btn" @click="go('library')">Add from library</button>
+      <button class="btn primary" @click="newProfile()">+ New model</button>
+    </div>
+  </div>
+
+  <div class="empty card" x-show="!models.filter(m => m.profile).length">
+    No models yet. Open the <a href="#" @click.prevent="go('library')">Library</a> to pick a GGUF file, or create one with <b>+ New model</b>.
+  </div>
+
+  <div class="model-grid">
+    <template x-for="m in models.filter(m => m.profile)" :key="m.id">
+      <div class="card model-card" :class="'st-' + m.status">
+        <div class="card-head">
+          <div>
+            <h3 x-text="m.id"></h3>
+            <span class="tag" :class="'t-' + m.type" x-text="typeLabel(m.type)"></span>
+            <span class="tag" x-show="m.load_on_startup">autostart</span>
+          </div>
+          <span class="status" :class="'s-' + m.status" x-text="statusText(m)"></span>
+        </div>
+        <div class="muted small path" x-text="m.model_path" :title="m.model_path"></div>
+        <div class="problems" x-show="m.problems.length"><template x-for="p in m.problems"><div x-text="'⚠ ' + p"></div></template></div>
+        <div class="small" x-show="m.estimate && m.estimate.ok">
+          ≈ <b x-text="mb(m.estimate.total)"></b> VRAM
+          <span class="muted" x-text="`(weights ${mb(m.estimate.weights)} · KV ${mb(m.estimate.kv)} · ctx ${m.estimate.ctx})`"></span>
+        </div>
+        <div class="endpoint small">
+          <span class="muted">POST</span> <code x-text="endpointFor(m).replace(/^https?:\/\/[^/]+/, '')"></code>
+          <button class="link" @click="copy(m.id)">copy id</button>
+          <button class="link" @click="copy(snippet(m))">copy python</button>
+        </div>
+        <div class="queue-msg small" x-show="queueMsg(m)" :class="'q-' + qstate(m)">
+          <div><b x-text="{blocked: 'Not loaded - not enough VRAM', failed: 'Load failed', timeout: 'Load timed out'}[qstate(m)]"></b>: <span x-text="queueMsg(m)"></span></div>
+          <div class="btn-row">
+            <button class="link" x-show="qstate(m) === 'blocked'" @click="loadAnyway(m)">Load anyway</button>
+            <button class="link" x-show="qstate(m) !== 'blocked'" @click="showLogs(m.id)">view logs</button>
+            <button class="link" @click="dismiss(m)">dismiss</button>
+          </div>
+        </div>
+        <div class="test-out small" x-show="tests[m.id]" :class="tests[m.id] && !tests[m.id].ok ? 'bad' : ''" x-text="tests[m.id] && tests[m.id].text"></div>
+        <div class="btn-row">
+          <button class="btn primary sm" x-show="['unloaded','not-listed'].includes(m.status) && !isBusyLoading(m)" @click="loadModel(m)" :disabled="!!busy[m.id] || !!m.problems.length || !router.running && !router.external">Load</button>
+          <button class="btn sm" x-show="isBusyLoading(m)" @click="qstate(m) ? cancelLoad(m) : unloadModel(m)">Cancel load</button>
+          <button class="btn sm" x-show="['loaded','sleeping'].includes(m.status) && !isBusyLoading(m)" @click="unloadModel(m)" :disabled="!!busy[m.id]">Unload</button>
+          <button class="btn sm" x-show="['loaded','sleeping'].includes(m.status)" @click="testModel(m)" :disabled="!!busy[m.id]">Test</button>
+          <button class="btn sm ghost" @click="editProfile(m.id)">Edit</button>
+          <button class="btn sm ghost" @click="showLogs(m.id)">Logs</button>
+        </div>
+      </div>
+    </template>
+  </div>
+
+  <details class="card" x-show="models.filter(m => !m.profile).length">
+    <summary>Other models the router knows (HF cache) — <span x-text="models.filter(m => !m.profile).length"></span></summary>
+    <table class="tbl">
+      <tr><th>id</th><th>source</th><th>status</th><th></th></tr>
+      <template x-for="m in models.filter(m => !m.profile)" :key="m.id">
+        <tr><td x-text="m.id"></td><td x-text="m.source"></td><td x-text="m.status"></td>
+          <td class="btn-row">
+            <button class="btn sm" x-show="m.status==='unloaded'" @click="loadModel(m)">Load</button>
+            <button class="btn sm" x-show="m.status!=='unloaded'" @click="unloadModel(m)">Unload</button>
+          </td></tr>
+      </template>
+    </table>
+  </details>
+</section>
+
+<!-- ============================================================ EDITOR -->
+<section x-show="tab === 'editor'" x-cloak>
+  <div class="section-head">
+    <h2 x-text="oldId ? 'Edit model · ' + oldId : 'New model'"></h2>
+    <div class="btn-row">
+      <button class="btn ghost" @click="go('dashboard')">Cancel</button>
+      <button class="btn danger" x-show="oldId" @click="deleteProfile()">Delete</button>
+      <button class="btn" x-show="oldId" @click="duplicateProfile()">Duplicate</button>
+      <button class="btn primary" @click="saveProfile()" :disabled="!!busy.save || (pv.problems||[]).some(p => p.includes('id'))">Save &amp; apply</button>
+    </div>
+  </div>
+
+  <div class="editor">
+    <div class="editor-form">
+      <div class="card">
+        <h3>Basics</h3>
+        <div class="form-grid">
+          <label>Model name (API id)
+            <input x-model.trim="draft.id" placeholder="e.g. qwen3-4b" spellcheck="false">
+            <small>Clients send this as <code>"model"</code>.</small>
+          </label>
+          <label>Type
+            <select x-model="draft.type" @change="onTypeChange()">
+              <template x-for="(t, k) in meta.model_types" :key="k"><option :value="k" x-text="t.label" :selected="k===draft.type"></option></template>
+            </select>
+            <small x-text="meta.model_types[draft.type] ? 'Endpoints: ' + meta.model_types[draft.type].endpoints.join(', ') : ''"></small>
+          </label>
+          <label class="span-2">Model file (.gguf)
+            <select @change="if ($event.target.value) { draft.model_path = $event.target.value; onModelPicked() }">
+              <option value="">— pick from library —</option>
+              <template x-for="f in libraryFor(draft.type)" :key="f.path">
+                <option :value="f.path" :selected="samePath(f.path, draft.model_path)" x-text="`${f.name} · ${f.quant || '?'} · ${gb(f.size_bytes)}${f.kind !== draft.type ? '  [' + f.kind + ']' : ''}`"></option>
+              </template>
+            </select>
+            <input x-model.trim="draft.model_path" placeholder="…or paste a full path to a .gguf file" spellcheck="false">
+          </label>
+          <label class="span-2" x-show="draft.type === 'vlm' || draft.mmproj_path">Multimodal projector (mmproj)
+            <select x-model="draft.mmproj_path">
+              <option value="">— none —</option>
+              <template x-for="f in library.filter(f => f.kind === 'mmproj')" :key="f.path">
+                <option :value="f.path" :selected="samePath(f.path, draft.mmproj_path)" x-text="f.path"></option>
+              </template>
+            </select>
+            <input x-model.trim="draft.mmproj_path" placeholder="path to mmproj-*.gguf" spellcheck="false">
+          </label>
+          <label class="check span-2"><input type="checkbox" x-model="draft.load_on_startup"> Load automatically when the router starts</label>
+        </div>
+        <div class="model-info small muted" x-show="pv.model_info">
+          <span x-text="pv.model_info && [pv.model_info.arch, pv.model_info.params_label, pv.model_info.quant, gb(pv.model_info.size_bytes), pv.model_info.n_layers + ' layers', 'trained ctx ' + pv.model_info.ctx_train].filter(Boolean).join(' · ')"></span>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Preset</h3>
+        <div class="preset-row">
+          <select x-model="presetId">
+            <option value="">— choose a preset —</option>
+            <template x-for="p in presetsFor(draft.type)" :key="p.id"><option :value="p.id" x-text="p.label"></option></template>
+          </select>
+          <button class="btn" @click="applyPreset()" :disabled="!presetId">Apply</button>
+        </div>
+        <template x-if="presetObj()">
+          <div class="preset-preview">
+            <div class="small" x-text="presetObj().desc"></div>
+            <div class="chips">
+              <template x-for="[k, v] in Object.entries(presetObj().args)" :key="k">
+                <span class="chip" :class="String(draft.args[k]) === String(v) ? 'same' : 'diff'">
+                  --<span x-text="k"></span> <b x-text="v"></b>
+                  <span class="muted" x-show="draft.args[k] !== undefined && String(draft.args[k]) !== String(v)" x-text="'(now ' + draft.args[k] + ')'"></span>
+                </span>
+              </template>
+            </div>
+          </div>
+        </template>
+      </div>
+
+      <div class="card">
+        <h3>Settings <span class="muted small">— empty = llama-server default</span></h3>
+        <div class="form-grid">
+          <template x-for="key in fieldsFor(draft.type)" :key="key">
+            <div class="field" :title="argHelp(key)">
+              <div class="field-label"><span x-text="key"></span></div>
+              <template x-if="argKind(key) === 'bool'">
+                <select :value="boolVal(key)" @change="setBool(key, $event.target.value)">
+                  <option value="" x-text="argDefault(key) ? `default (${argDefault(key)})` : `default`"></option><option value="true">on</option><option value="false">off</option>
+                </select>
+              </template>
+              <template x-if="argKind(key) === 'choice'">
+                <select :value="draft.args[key] ?? ''" @change="setArg(key, $event.target.value)">
+                  <option value="" x-text="argDefault(key) ? `default (${argDefault(key)})` : `default`"></option>
+                  <template x-for="c in argChoices(key)"><option :value="c" x-text="c" :selected="String(draft.args[key]) === c"></option></template>
+                </select>
+              </template>
+              <template x-if="!['bool','choice'].includes(argKind(key))">
+                <input :value="draft.args[key] ?? ''" @input="setArg(key, $event.target.value)" :list="key === 'n-gpu-layers' ? 'ngl-list' : null" :placeholder="argPlaceholder(key)" spellcheck="false">
+              </template>
+              <small class="help" x-text="argHelp(key)"></small>
+            </div>
+          </template>
+        </div>
+        <datalist id="ngl-list"><option value="all"></option><option value="auto"></option><option value="0"></option><option value="10"></option><option value="20"></option><option value="30"></option></datalist>
+      </div>
+
+      <div class="card">
+        <h3>More flags</h3>
+        <div class="add-flag">
+          <input x-model="flagQuery" list="flag-list" placeholder="search any llama-server flag… (e.g. rope, mlock, chat-template)" @keydown.enter.prevent="addFlag()" spellcheck="false">
+          <button class="btn" @click="addFlag()" :disabled="!flagMatch()">Add</button>
+          <datalist id="flag-list">
+            <template x-for="a in catalogArgs.filter(a => !a.router_owned)" :key="a.key"><option :value="a.key" x-text="a.help.slice(0, 90)"></option></template>
+          </datalist>
+        </div>
+        <div class="small muted" x-show="flagMatch()" x-text="flagMatch() ? '[' + flagMatch().section + '] ' + flagMatch().help : ''"></div>
+        <div class="form-grid" x-show="extraKeys().length">
+          <template x-for="key in extraKeys()" :key="key">
+            <div class="field" :title="argHelp(key)">
+              <div class="field-label"><span x-text="key"></span> <button class="link danger" @click="removeArg(key)">remove</button></div>
+              <template x-if="argKind(key) === 'bool'">
+                <select :value="boolVal(key)" @change="setBool(key, $event.target.value)">
+                  <option value="true">on</option><option value="false">off</option>
+                </select>
+              </template>
+              <template x-if="argKind(key) === 'choice'">
+                <select :value="draft.args[key] ?? ''" @change="setArg(key, $event.target.value)">
+                  <template x-for="c in argChoices(key)"><option :value="c" x-text="c" :selected="String(draft.args[key]) === c"></option></template>
+                </select>
+              </template>
+              <template x-if="!['bool','choice'].includes(argKind(key))">
+                <input :value="draft.args[key] ?? ''" @input="setArg(key, $event.target.value)" :placeholder="argPlaceholder(key)" spellcheck="false">
+              </template>
+              <small class="help" x-text="argHelp(key)"></small>
+            </div>
+          </template>
+        </div>
+        <label class="block">Raw extra arguments
+          <input x-model="draft.extra_args" placeholder='e.g. --mlock --rope-scaling yarn' spellcheck="false">
+          <small>Parsed and merged; anything typed here wins over the fields above.</small>
+        </label>
+        <label class="block">Notes <input x-model="draft.notes" placeholder="optional"></label>
+      </div>
+    </div>
+
+    <aside class="editor-preview">
+      <div class="card sticky">
+        <h3>Preview</h3>
+        <div class="problems" x-show="(pv.problems||[]).length"><template x-for="p in pv.problems"><div x-text="'✖ ' + p"></div></template></div>
+        <div class="warnings" x-show="(pv.warnings||[]).length"><template x-for="w in pv.warnings"><div x-text="'⚠ ' + w"></div></template></div>
+        <div class="est" x-show="pv.estimate && pv.estimate.ok">
+          <div class="meter-label"><span>Estimated VRAM</span><b x-text="pv.estimate && mb(pv.estimate.total)"></b></div>
+          <div class="meter" x-show="gpuTotal()"><div class="fill" :class="pv.estimate && pv.estimate.total > gpuFree() ? 'hot' : ''" :style="`width:${pct(pv.estimate ? pv.estimate.total : 0, gpuTotal())}%`"></div></div>
+          <div class="small muted" x-text="pv.estimate && `weights ${mb(pv.estimate.weights)} · KV cache ${mb(pv.estimate.kv)} · compute ${mb(pv.estimate.compute)} · CUDA ${mb(pv.estimate.overhead)}`"></div>
+          <div class="small" :class="pv.estimate && pv.estimate.total > gpuFree() ? 'bad' : 'muted'" x-show="gpuTotal()" x-text="`free now: ${mb(gpuFree())} of ${mb(gpuTotal())}` + (pv.estimate && pv.estimate.total > gpuFree() ? ' — will not fit next to the loaded models (llama.cpp --fit will shrink context or offload to CPU)' : '')"></div>
+        </div>
+        <div class="pv-tabs">
+          <button :class="{active: pvTab==='cmd'}" @click="pvTab='cmd'">Command</button>
+          <button :class="{active: pvTab==='ini'}" @click="pvTab='ini'">Router preset (INI)</button>
+        </div>
+        <pre class="code" x-show="pvTab==='cmd'" x-text="pv.command"></pre>
+        <pre class="code" x-show="pvTab==='ini'" x-text="pv.ini"></pre>
+        <div class="btn-row">
+          <button class="btn sm" @click="copy(pvTab === 'cmd' ? pv.command : pv.ini)">Copy</button>
+          <span class="small muted" x-text="pvTab==='cmd' ? 'Same model as a standalone server (port 8080).' : 'Written to data/models.ini on save; the router hot-reloads it.'"></span>
+        </div>
+      </div>
+    </aside>
+  </div>
+</section>
+
+<!-- ============================================================ LIBRARY -->
+<section x-show="tab === 'library'" x-cloak>
+  <div class="section-head">
+    <h2>Model library</h2>
+    <div class="btn-row">
+      <span class="small muted" x-text="library.length + ' files · scanned in ' + libraryMs + ' ms'"></span>
+      <button class="btn" @click="loadLibrary()">Rescan</button>
+      <button class="btn ghost" @click="go('settings')">Folders…</button>
+    </div>
+  </div>
+  <p class="small muted">Folders: <span x-text="(settings.model_dirs||[]).join(' · ') || 'none — add one in Settings'"></span></p>
+  <div class="card">
+    <table class="tbl">
+      <tr><th>Name</th><th>Type</th><th>Arch</th><th>Quant</th><th>Size</th><th>Train ctx</th><th>Projector</th><th></th></tr>
+      <template x-for="f in library.filter(f => f.kind !== 'mmproj')" :key="f.path">
+        <tr>
+          <td><div x-text="f.name"></div><div class="muted small path" x-text="f.path"></div><div class="bad small" x-show="f.error" x-text="f.error"></div></td>
+          <td><span class="tag" :class="'t-' + f.kind" x-text="f.kind"></span></td>
+          <td x-text="f.arch + (f.params_label ? ' ' + f.params_label : '')"></td>
+          <td x-text="f.quant"></td>
+          <td x-text="gb(f.size_bytes)"></td>
+          <td x-text="f.ctx_train ? f.ctx_train.toLocaleString() : ''"></td>
+          <td class="small" x-text="f.mmproj.length ? f.mmproj.map(p => p.split(/[\\/]/).pop()).join(', ') : ''"></td>
+          <td>
+            <button class="btn sm" x-show="!f.profile" @click="profileFromFile(f)">Create model</button>
+            <button class="btn sm ghost" x-show="f.profile" @click="editProfile(f.profile)" x-text="'Edit ' + f.profile"></button>
+          </td>
+        </tr>
+      </template>
+    </table>
+    <p class="muted small" x-show="!library.length">No .gguf files found. Add your model folders in Settings.</p>
+  </div>
+</section>
+
+<!-- ============================================================ LOGS -->
+<section x-show="tab === 'logs'" x-cloak>
+  <div class="section-head">
+    <h2>Logs</h2>
+    <div class="btn-row">
+      <select x-model="logSrc" @change="resetLogs()">
+        <option value="">all sources</option>
+        <template x-for="s in logSources" :key="s"><option :value="s" x-text="s"></option></template>
+      </select>
+      <label class="check"><input type="checkbox" x-model="logFollow"> follow</label>
+      <input x-model="logFilter" placeholder="filter text…" class="sm-input">
+      <button class="btn sm" @click="logLines = []">Clear view</button>
+    </div>
+  </div>
+  <pre class="logs" x-ref="logbox"><template x-for="l in filteredLogs()" :key="l.seq"><div :class="logClass(l)"><span class="src" x-text="l.src"></span><span x-text="l.text"></span></div></template></pre>
+</section>
+
+<!-- ============================================================ SETTINGS -->
+<section x-show="tab === 'settings'" x-cloak>
+  <div class="section-head">
+    <h2>Settings</h2>
+    <div class="btn-row"><button class="btn primary" @click="saveSettings()" :disabled="!!busy.settings">Save</button></div>
+  </div>
+  <div class="grid-2">
+    <div class="card">
+      <h3>llama.cpp</h3>
+      <label class="block">llama-server executable
+        <input x-model.trim="sform.llama_server_path" spellcheck="false">
+        <small x-text="llama.version || llama.error"></small>
+      </label>
+      <label class="block">Model folders (one per line, scanned recursively)
+        <textarea rows="4" x-model="sform.model_dirs_text" spellcheck="false"></textarea>
+      </label>
+    </div>
+    <div class="card">
+      <h3>Router (OpenAI-compatible endpoint)</h3>
+      <div class="form-grid">
+        <label>Host
+          <select x-model="sform.router_host">
+            <option value="127.0.0.1">127.0.0.1 (this PC only)</option>
+            <option value="0.0.0.0">0.0.0.0 (whole network)</option>
+          </select>
+        </label>
+        <label>Port <input type="number" x-model.number="sform.router_port"></label>
+        <label>Max models loaded at once <input type="number" min="0" x-model.number="sform.models_max"><small>0 = unlimited. Least-recently-used is unloaded first.</small></label>
+        <label>Unload idle models after (s) <input type="number" min="0" x-model.number="sform.sleep_idle_seconds"><small>0 = never</small></label>
+        <label class="span-2">API key <input x-model="sform.api_key" placeholder="empty = no auth" spellcheck="false"><small>Recommended if host is 0.0.0.0.</small></label>
+        <label class="check span-2"><input type="checkbox" x-model="sform.models_autoload"> Auto-load a model when a request names it</label>
+        <label class="span-2">Extra router arguments <input x-model="sform.router_extra_args" placeholder="applies to every model, e.g. --threads 8" spellcheck="false"></label>
+      </div>
+    </div>
+    <div class="card">
+      <h3>App</h3>
+      <label class="check"><input type="checkbox" x-model="sform.autostart_router"> Start the router when llamaServe opens</label>
+      <label class="check"><input type="checkbox" x-model="sform.stop_router_on_exit"> Stop the router (and all models) when llamaServe closes</label>
+      <label class="block">UI port <input type="number" x-model.number="sform.ui_port"><small>Takes effect next launch.</small></label>
+      <h3 style="margin-top:16px">Load safety</h3>
+      <div class="form-grid">
+        <label>VRAM reserve (MB) <input type="number" min="0" x-model.number="sform.vram_reserve_mb"><small>Always keep this much VRAM free; a load that would cut into it is blocked.</small></label>
+        <label>Load timeout (s) <input type="number" min="30" x-model.number="sform.load_timeout_s"><small>A model still loading after this is cancelled.</small></label>
+        <label>Stop timeout (s) <input type="number" min="3" x-model.number="sform.stop_timeout_s"><small>How long Stop waits for models to unload cleanly before killing them.</small></label>
+      </div>
+    </div>
+    <div class="card">
+      <h3>Router command</h3>
+      <pre class="code" x-text="router.command"></pre>
+      <p class="small muted">Per-model settings live in <code x-text="meta.preset_ini"></code>.</p>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<div class="dlg-backdrop" x-show="dlg.open" x-transition.opacity x-cloak @click.self="closeDlg(false)"
+     @keydown.escape.window="dlg.open && closeDlg(false)">
+  <div class="dlg" :class="'dlg-' + dlg.kind" role="dialog" aria-modal="true" aria-labelledby="dlg-title">
+    <div class="dlg-head">
+      <span class="dlg-icon" x-text="{info: 'i', warning: '!', danger: '✕'}[dlg.kind] || 'i'"></span>
+      <h3 id="dlg-title" x-text="dlg.title"></h3>
+    </div>
+    <p class="dlg-msg" x-show="dlg.message" x-text="dlg.message"></p>
+    <table class="dlg-changes" x-show="dlg.changes.length">
+      <tr><th>Setting</th><th>Before</th><th></th><th>After</th></tr>
+      <template x-for="c in dlg.changes" :key="c.field">
+        <tr>
+          <td class="mono" x-text="c.field"></td>
+          <td class="from" x-text="fmtVal(c.from)" :title="c.from"></td>
+          <td class="arrow">→</td>
+          <td class="to" x-text="fmtVal(c.to)" :title="c.to"></td>
+        </tr>
+      </template>
+    </table>
+    <ul class="dlg-notes" x-show="dlg.notes.length">
+      <template x-for="(n, i) in dlg.notes" :key="i">
+        <li :class="'n-' + n.kind"><span class="n-ico" x-text="{info: 'ℹ', warning: '⚠', danger: '✖'}[n.kind] || 'ℹ'"></span><span x-text="n.text"></span></li>
+      </template>
+    </ul>
+    <div class="dlg-actions">
+      <button class="btn ghost" @click="closeDlg(false)" x-text="dlg.cancelText"></button>
+      <button class="btn" :class="dlg.danger || dlg.kind === 'danger' ? 'danger-solid' : 'primary'" x-ref="dlgConfirm"
+              @click="closeDlg(true)" x-text="dlg.confirmText"></button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" x-show="toast.msg" x-transition.opacity :class="toast.kind" x-text="toast.msg" @click="toast.msg=''" x-cloak></div>
+</body>
+</html>

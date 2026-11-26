@@ -1,0 +1,15 @@
+[project]
+name = "llamaserve"
+version = "0.1.0"
+description = "Desktop control panel for llama.cpp llama-server router mode (OpenAI-compatible multi-model serving)"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.165.0",
+    "httpx>=0.29.0",
+    "psutil>=7.2.2",
+    "pywebview>=6.2.1",
+    "uvicorn[standard]>=0.54.0",
+]
+
+[project.scripts]
+llamaserve = "app.__main__:main"
