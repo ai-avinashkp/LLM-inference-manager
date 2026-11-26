@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ValidationError
 
-from . import __version__, gguf, gpu
+from . import __version__, gateway, gguf, gpu
 from .catalog import catalog
 from .config import PRESET_INI, STATIC_DIR, Settings, load_settings, save_settings
 from .presets import COMMON_FIELDS, MODEL_TYPES, PHYSICAL_CORES, PRESETS, TYPE_LOCKED
@@ -108,12 +108,14 @@ async def lifespan(_app: FastAPI):
         except Exception as e:
             router.last_error = str(e)
     yield
+    await gateway.close()
     if settings.stop_router_on_exit:
         stop_router()
 
 
 app = FastAPI(title="llamaServe", version=__version__, lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+app.include_router(gateway.make_router(lambda: settings, lambda: [p.id for p in store.profiles]))
 
 
 @app.get("/", include_in_schema=False)

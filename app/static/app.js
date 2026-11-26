@@ -526,11 +526,12 @@ function llamaServe() {
       const ep = (this.meta.model_types[m.type]?.endpoints || ["/v1/chat/completions"])[0];
       return (this.router.url || "") + ep;
     },
+    modelBase(m) { return `${location.origin}/m/${encodeURIComponent(m.id)}/v1`; },
     snippet(m) {
-      const base = this.router.base_url, key = this.settings.api_key || "not-needed";
+      const base = m.profile ? this.modelBase(m) : this.router.base_url, key = this.settings.api_key || "not-needed";
       const head = `from openai import OpenAI\nclient = OpenAI(base_url="${base}", api_key="${key}")\n`;
       if (m.type === "embedding") return head + `vec = client.embeddings.create(model="${m.id}", input=["hello world"]).data[0].embedding\nprint(len(vec))`;
-      if (m.type === "rerank") return `import httpx\nr = httpx.post("${this.router.url}/v1/rerank", json={"model": "${m.id}", "query": "what is a cat?", "documents": ["a feline", "a city"]})\nprint(r.json()["results"])`;
+      if (m.type === "rerank") return `import httpx\nr = httpx.post("${base}/rerank", json={ "query": "what is a cat?", "documents": ["a feline", "a city"]})\nprint(r.json()["results"])`;
       return head + `r = client.chat.completions.create(model="${m.id}", messages=[{"role": "user", "content": "Hello!"}])\nprint(r.choices[0].message.content)`;
     },
     gpuTotal() { return this.gpu.gpus?.[0]?.total_mb || 0; },

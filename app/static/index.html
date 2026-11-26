@@ -53,8 +53,12 @@
       </div>
       <p class="muted small" x-show="router.external">Another server is already listening on this port; llamaServe can load/unload models through it but cannot stop it or show its logs.</p>
       <dl class="kv">
-        <dt>OpenAI base URL</dt>
-        <dd><code x-text="router.base_url"></code> <button class="link" @click="copy(router.base_url)">copy</button></dd>
+        <dt>Shared endpoint</dt>
+        <dd><code x-text="router.base_url"></code> <button class="link" @click="copy(router.base_url)">copy</button>
+          <div class="muted small">all models; pick one with <code>"model"</code></div></dd>
+        <dt>Per-model endpoints</dt>
+        <dd><code x-text="location.origin + '/m/&lt;model&gt;/v1'"></code>
+          <div class="muted small">one fixed base URL per model (shown on each card) — handy for agents</div></dd>
         <dt>API key</dt><dd x-text="settings.api_key ? '•••••• (set)' : 'none (any value works)'"></dd>
         <dt>Uptime</dt><dd x-text="router.running ? fmtDur(router.uptime) + ' · pid ' + router.pid : '—'"></dd>
         <dt>Chat UI</dt><dd><button class="link" @click="openUrl(router.url)" :disabled="!router.running && !router.external">open llama.cpp web UI ↗</button></dd>
@@ -111,11 +115,12 @@
           ≈ <b x-text="mb(m.estimate.total)"></b> VRAM
           <span class="muted" x-text="`(weights ${mb(m.estimate.weights)} · KV ${mb(m.estimate.kv)} · ctx ${m.estimate.ctx})`"></span>
         </div>
-        <div class="endpoint small">
-          <span class="muted">POST</span> <code x-text="endpointFor(m).replace(/^https?:\/\/[^/]+/, '')"></code>
-          <button class="link" @click="copy(m.id)">copy id</button>
+        <div class="endpoint small" x-show="m.profile">
+          <span class="muted">base_url</span> <code x-text="modelBase(m)"></code>
+          <button class="link" @click="copy(modelBase(m))">copy</button>
           <button class="link" @click="copy(snippet(m))">copy python</button>
         </div>
+        <div class="muted small" x-show="m.profile" x-text="'POST …' + (meta.model_types[m.type]?.endpoints || [''])[0].replace('/v1', '') + '  ·  or shared URL with model=' + m.id"></div>
         <div class="queue-msg small" x-show="queueMsg(m)" :class="'q-' + qstate(m)">
           <div><b x-text="{blocked: 'Not loaded - not enough VRAM', failed: 'Load failed', timeout: 'Load timed out'}[qstate(m)]"></b>: <span x-text="queueMsg(m)"></span></div>
           <div class="btn-row">

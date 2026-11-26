@@ -60,21 +60,43 @@ def _skip_or_read(f: BinaryIO, vtype: int) -> Any:
     raise ValueError(f"unknown GGUF value type {vtype}")
 
 
-def read_metadata(path: str | Path) -> dict[str, Any]:
+def read_gguf(path: str | Path, tensors: bool = False) -> tuple[dict[str, Any], dict[str, int]]:
+    """Header metadata, and optionally {tensor name: size in bytes} (from the tensor index;
+    for split models only the tensors of this shard)."""
     with open(path, "rb", buffering=1 << 16) as f:
         if f.read(4) != b"GGUF":
             raise ValueError("not a GGUF file")
         (version,) = struct.unpack("<I", f.read(4))
         if version == 1:
-            _tensors, n_kv = struct.unpack("<II", f.read(8))
+            n_tensors, n_kv = struct.unpack("<II", f.read(8))
         else:
-            _tensors, n_kv = struct.unpack("<QQ", f.read(16))
+            n_tensors, n_kv = struct.unpack("<QQ", f.read(16))
         meta: dict[str, Any] = {}
         for _ in range(n_kv):
             key = _read_str(f)
             (vtype,) = struct.unpack("<I", f.read(4))
             meta[key] = _skip_or_read(f, vtype)
-        return meta
+        sizes: dict[str, int] = {}
+        if tensors and version >= 2:
+            infos = []
+            for _ in range(n_tensors):
+                name = _read_str(f)
+                (nd,) = struct.unpack("<I", f.read(4))
+                f.seek(8 * nd + 4, 1)  # dims + ggml type
+                (off,) = struct.unpack("<Q", f.read(8))
+                infos.append((off, name))
+            align = int(meta.get("general.alignment", 32) or 32)
+            data_start = -(-f.tell() // align) * align
+            data_len = Path(path).stat().st_size - data_start
+            infos.sort()
+            for i, (off, name) in enumerate(infos):
+                end = infos[i + 1][0] if i + 1 < len(infos) else data_len
+                sizes[name] = max(0, end - off)
+        return meta, sizes
+
+
+def read_metadata(path: str | Path) -> dict[str, Any]:
+    return read_gguf(path)[0]
 
 
 @dataclass
@@ -91,7 +113,12 @@ class ModelFile:
     n_head_kv: int = 0
     head_dim_k: int = 0
     head_dim_v: int = 0
-    attn_layers: int = 0  # layers that own a KV cache (hybrid models have fewer)
+    attn_layers: int = 0  # layers that own a KV cache (hybrid / KV-sharing models have fewer)
+    swa_layers: int = 0   # of attn_layers, how many use a sliding window
+    swa_window: int = 0
+    head_dim_k_swa: int = 0
+    head_dim_v_swa: int = 0
+    cpu_resident_bytes: int = 0  # weights llama.cpp keeps in system RAM even with -ngl all
     n_vocab: int = 0
     params_label: str = ""
     shards: int = 1
@@ -117,7 +144,7 @@ def describe(path: Path, total_size: int | None = None, shards: int = 1) -> Mode
     mf = ModelFile(path=str(path), name=path.stem, size_bytes=size, kind="llm", shards=shards)
     lower = path.name.lower()
     try:
-        meta = read_metadata(path)
+        meta, tsizes = read_gguf(path, tensors=True)
     except Exception as e:  # corrupt / partial download
         mf.error = str(e)
         mf.kind = "mmproj" if lower.startswith("mmproj") else "llm"
@@ -153,6 +180,29 @@ def describe(path: Path, total_size: int | None = None, shards: int = 1) -> Mode
     if not mf.attn_layers:
         interval = g("full_attention_interval") or 0
         mf.attn_layers = mf.n_layers // interval if interval else mf.n_layers
+
+    # KV sharing (Gemma 3n/4): the last N layers reuse earlier layers' KV cache.
+    shared = int(g("attention.shared_kv_layers") or 0)
+    if 0 < shared < mf.attn_layers:
+        mf.attn_layers -= shared
+    # Sliding-window attention: those layers only cache ~window tokens.
+    window = int(g("attention.sliding_window") or 0)
+    pattern = g("attention.sliding_window_pattern", None)
+    if window and pattern is not None:
+        own = range(mf.attn_layers)
+        if isinstance(pattern, list):
+            mf.swa_layers = sum(1 for i in own if i < len(pattern) and pattern[i])
+        elif isinstance(pattern, int) and pattern > 1:  # every Nth layer is global
+            mf.swa_layers = sum(1 for i in own if (i + 1) % pattern)
+        mf.swa_window = window
+        mf.head_dim_k_swa = int(g("attention.key_length_swa") or mf.head_dim_k)
+        mf.head_dim_v_swa = int(g("attention.value_length_swa") or mf.head_dim_v)
+
+    # llama.cpp looks token embeddings up on the CPU: per-layer embeddings (Gemma 3n/4) always
+    # stay in RAM, the input token_embd too unless it doubles as the (tied) output layer.
+    mf.cpu_resident_bytes = tsizes.get("per_layer_token_embd.weight", 0)
+    if "output.weight" in tsizes:
+        mf.cpu_resident_bytes += tsizes.get("token_embd.weight", 0)
 
     if arch == "clip" or lower.startswith("mmproj") or meta.get("general.type") == "mmproj":
         mf.kind = "mmproj"
@@ -220,7 +270,9 @@ def scan(dirs: list[str], max_depth: int = 4) -> list[ModelFile]:
 
 _KV_BYTES = {"f32": 4.0, "f16": 2.0, "bf16": 2.0, "q8_0": 34 / 32, "q4_0": 18 / 32,
              "q4_1": 20 / 32, "iq4_nl": 18 / 32, "q5_0": 22 / 32, "q5_1": 24 / 32}
-CUDA_OVERHEAD_MB = 350  # per process: CUDA context + misc buffers (measured on Windows)
+# Per process, outside llama.cpp's own buffers (CUDA context, cuBLAS workspace...). Measured on
+# an RTX 3070 Ti / Windows as nvidia-smi minus the model+KV+compute buffers llama.cpp reports.
+CUDA_OVERHEAD_MB = 170
 
 
 def estimate_vram_mb(mf: ModelFile | None, args: dict[str, Any], mmproj_bytes: int = 0) -> dict:
@@ -245,18 +297,23 @@ def estimate_vram_mb(mf: ModelFile | None, args: dict[str, Any], mmproj_bytes: i
     ctx = _int(args.get("ctx-size", 0), 0) or mf.ctx_train or 4096
     bk = _KV_BYTES.get(str(args.get("cache-type-k", "f16")).lower(), 2.0)
     bv = _KV_BYTES.get(str(args.get("cache-type-v", "f16")).lower(), 2.0)
-    kv = 0.0
-    if mf.kind in ("llm", "vlm", "rerank", "embedding") and mf.attn_layers and mf.n_head_kv:
-        kv = mf.attn_layers * ctx * mf.n_head_kv * (mf.head_dim_k * bk + mf.head_dim_v * bv)
-    weights = mf.size_bytes * frac + (mmproj_bytes if str(args.get("mmproj-offload", "true")).lower() != "false" else 0)
     ub = _int(args.get("ubatch-size", 512), 512)
+    kv = 0.0
+    if mf.attn_layers and mf.n_head_kv:
+        full = mf.attn_layers - mf.swa_layers
+        kv = full * ctx * mf.n_head_kv * (mf.head_dim_k * bk + mf.head_dim_v * bv)
+        if mf.swa_layers:  # llama.cpp keeps window + one ubatch of tokens for SWA layers
+            swa_ctx = min(ctx, mf.swa_window + ub)
+            kv += mf.swa_layers * swa_ctx * mf.n_head_kv * (mf.head_dim_k_swa * bk + mf.head_dim_v_swa * bv)
+    gpu_weights = max(0, mf.size_bytes - mf.cpu_resident_bytes)
+    weights = gpu_weights * frac + (mmproj_bytes if str(args.get("mmproj-offload", "true")).lower() != "false" else 0)
     if mf.kind in ("embedding", "rerank"):
-        # Embedding/rerank servers output every token of a ubatch; llama.cpp sizes that buffer
-        # by the vocabulary: ~ubatch x n_vocab x 4 bytes (measured on Qwen3 0.6B: 2189 MB total
-        # at -ub 2048 vs 1291 MB at -ub 512).
-        compute = max(150e6, ub * (mf.n_vocab or 32000) * 4 - 200e6)
-    else:
-        compute = max(150e6, mf.n_embd * ub * 4 * 12 + (ctx * ub * 4 if kv else 0) * 0.25)
+        # Embedding/rerank servers output every token of a ubatch, so llama.cpp sizes the compute
+        # buffer by the vocabulary: ubatch x n_vocab x 4 bytes. Measured on Qwen3 0.6B (151k vocab):
+        # 1291 / 2189 / 3617 MB total at -ub 512 / 2048 / 4096.
+        compute = max(100e6, ub * (mf.n_vocab or 32000) * 4)
+    else:  # generation only outputs the last token; measured 72-123 MB for 4B-class models
+        compute = max(110e6, mf.n_embd * ub * 4 * 12 + (ctx * ub * 4 if kv else 0) * 0.25)
     mb = lambda b: round(b / 2**20)  # noqa: E731
     total = mb(weights) + mb(kv * frac) + mb(compute) + CUDA_OVERHEAD_MB
     return {"ok": True, "total": total, "weights": mb(weights), "kv": mb(kv * frac),

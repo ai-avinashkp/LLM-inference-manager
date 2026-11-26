@@ -30,7 +30,14 @@ http://127.0.0.1:9931/v1   →   model="qwen3.5-4b"     /v1/chat/completions
                                model="qwen3-rerank"   /v1/rerank
 ```
 
-Several models can run at the same time: two LLMs, an LLM plus an embedder plus a reranker for RAG, a vision model, and so on. Any OpenAI SDK, LangChain, LlamaIndex or Open WebUI client works by pointing at that URL.
+Every model **also gets its own endpoint**, so each agent in a multi-agent system can have its own `base_url`:
+
+```
+http://127.0.0.1:8765/m/planner/v1    →  e.g. Qwen3.5-4B
+http://127.0.0.1:8765/m/writer/v1     →  e.g. Gemma 4 E2B
+```
+
+Several models can run at the same time: two LLMs, an LLM plus an embedder plus a reranker for RAG, a vision model, and so on. Any OpenAI SDK, LangChain, LlamaIndex or Open WebUI client works by pointing at one of those URLs.
 
 ## Description
 
@@ -40,7 +47,8 @@ The app is a thin management layer over the **router mode** built into llama.cpp
 |---|---|
 | **Model library** | Scans your folders for GGUF files and reads each file's header (architecture, parameter count, quantization, layers, trained context, vocabulary). Embedding, reranker, VLM and `mmproj` files are detected automatically; projector files are paired with their vision models. |
 | **Model editor** | Type and preset dropdowns. The form fields come from the installed `llama-server --help`, so new flags appear automatically and removed ones disappear. A **live command preview** shows the standalone command and the generated router preset. |
-| **VRAM estimate** | Weights, KV cache (aware of hybrid / linear-attention models), compute buffers and CUDA overhead, checked against measured usage. Shown before you save or load. |
+| **Per-model endpoints** | `/m/<model>/v1/...` gives every model a fixed OpenAI-compatible base URL. The model is set by the URL (no `"model"` field needed), and streaming is passed through. Ideal for multi-agent setups. |
+| **VRAM estimate** | Computed from the GGUF tensor index and attention layout: weights llama.cpp keeps on the CPU (e.g. Gemma per-layer embeddings), sliding-window and shared KV caches, hybrid/recurrent layers, and vocabulary-sized buffers for embedding models. Within ±20 MB of measured usage on Qwen3, Qwen3.5 and Gemma 4. |
 | **Safe loading** | Models load **one at a time** through a queue. Real free VRAM (minus a reserve) is checked before each load, so a model that won't fit is blocked instead of silently spilling into system RAM. Stuck loads time out. |
 | **Graceful lifecycle** | Stop and Restart unload models cleanly before stopping the router. The router and its model processes are tied to the app with a Windows Job Object, so nothing is left running even if the app crashes. A router left over from an earlier session is detected and cleaned up. |
 | **Confirmation dialogs** | Every change (save, delete, unload, stop, settings) shows a before → after table, its effects (a reload, a needed restart, VRAM pressure, a rename breaking clients) and its risk level. |
@@ -62,15 +70,18 @@ The app is a thin management layer over the **router mode** built into llama.cpp
 ### Architecture
 
 ```
-┌─────────────── LLM Inference Manager (FastAPI :8765 + pywebview) ───────────────┐
-│ Library scan · Model editor · Load queue · VRAM check · Logs · Settings         │
-└───────┬──────────────────────────────────────────────────────────────────────────┘
-        │ writes data/models.ini, starts/stops the router, load/unload via its API
+            agent A ──► :8765/m/planner/v1 ─┐      ┌── shared endpoint :9931/v1 ◄── any OpenAI client
+            agent B ──► :8765/m/writer/v1  ─┤      │       ("model" field picks the model)
+┌──────────── LLM Inference Manager (FastAPI :8765 + pywebview) ────────────┐
+│ Per-model gateway · Library · Editor · Load queue · VRAM check · Logs     │
+└───────┬───────────────────────────────────────────────────────────────────┘
+        │ writes data/models.ini · starts/stops the router · load/unload · forwards /m/* calls
         ▼
- llama-server --models-preset models.ini  (router :9931)  ◄── OpenAI clients (/v1/*)
-        ├── llama-server  qwen3.5-4b    → /v1/chat/completions
-        ├── llama-server  qwen3-embed   → /v1/embeddings
-        └── llama-server  qwen3-rerank  → /v1/rerank
+ llama-server --models-preset models.ini   (router :9931)
+        ├── llama-server  planner  (Qwen3.5-4B)    → chat / completions
+        ├── llama-server  writer   (Gemma 4 E2B)   → chat / completions
+        ├── llama-server  qwen3-embed              → embeddings
+        └── llama-server  qwen3-rerank             → rerank
 ```
 
 ## Installation and setup
@@ -150,7 +161,26 @@ r = httpx.post("http://127.0.0.1:9931/v1/rerank", json={
 print(r.json()["results"])
 ```
 
-With **auto-load** on, a request that names an unloaded model loads it first. The llama.cpp web chat UI is available at `http://127.0.0.1:9931`.
+### One endpoint per model (multi-agent)
+
+```python
+from openai import OpenAI
+
+planner = OpenAI(base_url="http://127.0.0.1:8765/m/qwen3.5-4b/v1", api_key="x")
+writer  = OpenAI(base_url="http://127.0.0.1:8765/m/gemma-e2b/v1",  api_key="x")
+
+# the URL picks the model; the "model" argument is required by the SDK but ignored
+plan = planner.chat.completions.create(model="-", messages=[{"role": "user", "content": "Plan 3 points on RAG"}])
+text = writer.chat.completions.create(model="-", messages=[{"role": "user", "content": plan.choices[0].message.content}])
+```
+
+Name models by role (`planner`, `coder`, `critic`...) in the editor, and use **Duplicate** to give one GGUF file several roles with different settings. Swapping the model behind a role never changes agent code. A runnable two-agent demo is in [`examples/two_agents.py`](examples/two_agents.py):
+
+```powershell
+uv run python examples/two_agents.py --planner qwen3.5-4b --writer gemma-e2b
+```
+
+Requests to different models run in parallel, since each model is its own process; they share the GPU's compute. With **auto-load** on, a request that names an unloaded model loads it first. The llama.cpp web chat UI is available at `http://127.0.0.1:9931`.
 
 ## Configuration
 
@@ -184,6 +214,7 @@ All settings can be edited in the UI and are saved to `data/settings.json`.
 app/
 ├── __main__.py   launcher: pywebview window / browser / headless
 ├── main.py       FastAPI routes (profiles, preview, router, models, logs)
+├── gateway.py    per-model endpoints /m/<model>/v1/* (proxy with model injection, SSE passthrough)
 ├── router.py     router process: start, graceful stop, Job Object, orphan cleanup, log capture
 ├── loader.py     sequential load queue with VRAM checks and timeouts
 ├── profiles.py   model profiles → router preset INI and command preview
@@ -193,9 +224,22 @@ app/
 ├── gpu.py        nvidia-smi / RAM stats
 ├── config.py     paths and settings
 └── static/       UI (Alpine.js, vendored, no build step)
+examples/
+└── two_agents.py two agents, each on its own per-model endpoint
 ```
 
 ## Tips for 8 GB GPUs
+
+Measured VRAM per model on an RTX 3070 Ti Laptop (8 GB), llama.cpp b9754, all layers on GPU. The app's estimate is shown next to each:
+
+| Model | Settings | Measured | Estimate |
+|---|---|---|---|
+| Gemma 4 E2B Q4_0 | ctx 8K, 1 slot | 1785 MB | 1785 MB |
+| Qwen3.5-4B UD-Q6_K_XL | ctx 8K, 1 slot | 4491 MB | 4485 MB |
+| Qwen3-Embedding-0.6B Q8_0 | ctx 2K, ubatch 512 / 2048 | 1291 / 2189 MB | 1300 / 2189 MB |
+| Qwen3-Reranker-0.6B Q8_0 | ctx 4K, ubatch 4096 | 3617 MB | 3598 MB |
+
+Example combinations that fit in 8 GB with the 400 MB reserve: **Qwen3.5-4B + Gemma E2B** (6.3 GB), **2 × Gemma E2B + embedder** (5.8 GB), **Qwen3.5-4B + embedder at ubatch 512** (5.8 GB).
 
 - **For embedding and rerank models, VRAM is mostly batch size.** llama.cpp outputs every token of a ubatch, sized by the vocabulary. For Qwen3 0.6B that's about 0.6 MB per ubatch token: ~1.3 GB at `-ub 512`, ~2.2 GB at 2048 and ~3.6 GB at 4096. Use the smallest ubatch that holds your longest input; the *low VRAM* preset uses 512.
 - On Windows, overfilled VRAM silently spills into system RAM and generation becomes many times slower. To get a clear error instead, set **NVIDIA Control Panel → Manage 3D settings → CUDA – Sysmem Fallback Policy → Prefer No Sysmem Fallback**.
