@@ -40,7 +40,8 @@ def main() -> None:
 
     if _already_running(url):
         print(f"llamaServe is already running at {url}")
-        _show(url, browser=a.browser or a.headless)
+        if not a.headless:  # headless never opens a window or browser
+            _show(url, browser=a.browser)
         return
 
     config = uvicorn.Config("app.main:app", host=a.host, port=a.port, log_level="warning")

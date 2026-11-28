@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Code with review</title>
+<link rel="stylesheet" href="/kit/kit.css">
+<script src="/kit/kit.js"></script>
+<script defer src="/ui/app.js"></script>
+</head>
+<body>
+<header class="cds-header">
+  <div class="cds-header__name">Multi-agent <span>practice</span></div>
+  <nav class="cds-header__nav" aria-label="Exercises">
+    <a href="#" aria-current="page">1 · Code with review</a>
+    <a href="http://127.0.0.1:8802/" title="opens if exercise 2's UI is running">2 · Code + tests</a>
+    <a href="http://127.0.0.1:8803/" title="opens if exercise 3's UI is running">3 · Debate</a>
+  </nav>
+  <div class="cds-header__end"><span id="app-dot" class="status-dot"></span><span id="app-text">checking…</span></div>
+</header>
+
+<div class="shell">
+  <aside class="side-panel" aria-label="Run settings">
+    <h2 class="section-title" style="margin-top:0">Settings</h2>
+
+    <div class="form-item">
+      <label class="cds-toggle"><input type="checkbox" id="use-reviewer" checked> <span>Use reviewer agent</span></label>
+      <div class="helper">Off = baseline: the coder works alone. Run both and compare in History.</div>
+    </div>
+    <div class="form-item">
+      <label for="coder">Coder model</label>
+      <select id="coder" class="cds-select"></select>
+    </div>
+    <div class="form-item" id="reviewer-item">
+      <label for="reviewer">Reviewer model</label>
+      <select id="reviewer" class="cds-select"></select>
+    </div>
+    <div class="form-item" id="rounds-item">
+      <label for="rounds">Max review rounds</label>
+      <div class="cds-slider-row"><input type="range" id="rounds" min="1" max="5" value="3"><output id="rounds-out">3</output></div>
+    </div>
+    <div class="form-item">
+      <label for="retries">Attempts per agent step</label>
+      <div class="cds-slider-row"><input type="range" id="retries" min="1" max="5" value="2"><output id="retries-out">2</output></div>
+      <div class="helper">1 = no retry. Unusable answers (cut-off JSON, code that doesn't compile) are retried with the error fed back.</div>
+    </div>
+    <div class="form-item">
+      <span class="form-label">Tasks</span>
+      <div id="task-list"></div>
+    </div>
+    <div class="form-item">
+      <div class="helper" id="vram-note"></div>
+    </div>
+    <div class="btn-set">
+      <button class="cds-btn cds-btn--primary" id="run-btn">Run <span aria-hidden="true">▶</span></button>
+      <button class="cds-btn cds-btn--danger" id="stop-btn" hidden>Stop <span aria-hidden="true">■</span></button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <h1 class="page-title">Code with review</h1>
+    <p class="page-sub">Generator–critic pattern. The <b>coder</b> writes a function, the <b>reviewer</b> reads it and returns a
+      structured verdict, and the coder revises until approved or the round limit is reached. <b>Hidden tests</b> the agents never see
+      grade the result, so you can tell whether reviewing actually helped.</p>
+
+    <div id="notifications" aria-live="polite"></div>
+
+    <div class="kpi-row">
+      <div class="kpi"><div class="kpi__label">Hidden tests passed</div><div class="kpi__value" id="k-tests">–</div><div class="kpi__sub" id="k-tests-sub">&nbsp;</div></div>
+      <div class="kpi"><div class="kpi__label">Approved by reviewer</div><div class="kpi__value" id="k-approved">–</div><div class="kpi__sub" id="k-approved-sub">&nbsp;</div></div>
+      <div class="kpi"><div class="kpi__label">LLM calls</div><div class="kpi__value" id="k-calls">–</div><div class="kpi__sub" id="k-tokens">&nbsp;</div></div>
+      <div class="kpi"><div class="kpi__label">Elapsed</div><div class="kpi__value" id="k-time">–</div><div class="kpi__sub" id="k-mode">&nbsp;</div></div>
+    </div>
+
+    <div class="cds-progress" id="progress" role="list"></div>
+
+    <section id="task-view">
+      <div class="empty-state" id="empty">Choose models and tasks, then press <b>Run</b>.</div>
+      <div id="task-detail" hidden>
+        <h2 class="section-title" style="margin-top:0" id="task-title"></h2>
+        <div class="spec" id="task-spec"></div>
+        <div class="timeline" id="timeline"></div>
+      </div>
+    </section>
+
+    <h2 class="section-title">Results</h2>
+    <div class="cds-table-wrap"><table class="cds-table" id="results">
+      <thead><tr><th>Task</th><th>Status</th><th class="num">Hidden tests</th><th class="num">Rounds</th><th>Approved</th><th class="num">LLM calls</th><th class="num">Time</th><th>Transcript</th></tr></thead>
+      <tbody><tr><td colspan="8" class="label-01">No results yet.</td></tr></tbody>
+    </table></div>
+
+    <h2 class="section-title">History</h2>
+    <div class="cds-table-wrap"><table class="cds-table" id="history">
+      <thead><tr><th>When</th><th>Mode</th><th>Coder</th><th>Reviewer</th><th class="num">Rounds</th><th>Hidden tests</th><th class="num">LLM calls</th><th class="num">Time</th></tr></thead>
+      <tbody></tbody>
+    </table></div>
+  </main>
+</div>
+</body>
+</html>

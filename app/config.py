@@ -22,7 +22,17 @@ ROUTER_PID_FILE = DATA_DIR / "router.pid"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 
+def resolve(p: str) -> str:
+    """Paths in settings may be relative to the app folder (portable installs)."""
+    if not p:
+        return p
+    path = Path(p)
+    return str(path if path.is_absolute() else (ROOT / path).resolve())
+
+
 def _detect_llama_server() -> str:
+    if (ROOT / "llama-cpp" / "llama-server.exe").is_file():  # bundled (portable)
+        return "llama-cpp/llama-server.exe"
     found = shutil.which("llama-server")
     if found:
         return str(Path(found))
@@ -62,6 +72,12 @@ class Settings(BaseModel):
         "llama_server_path", "router_host", "router_port", "api_key",
         "models_max", "models_autoload", "sleep_idle_seconds", "router_extra_args",
     )
+
+    def exe(self) -> str:
+        return resolve(self.llama_server_path)
+
+    def dirs(self) -> list[str]:
+        return [resolve(d) for d in self.model_dirs]
 
     def router_url(self) -> str:
         host = "127.0.0.1" if self.router_host in ("0.0.0.0", "::", "") else self.router_host

@@ -124,6 +124,14 @@ uv sync
 | `run.bat --headless` | Server only; UI at http://127.0.0.1:8765 |
 | `uv run llamaserve` | Same as `run.bat` (installed script entry point) |
 
+### Portable build (no uv or Python needed on the target)
+
+```powershell
+uv run python tools/build_portable.py --out C:/portables/LLM-Inference-Manager --llama-cpp C:/llama-cpp --with-profiles
+```
+
+This creates a self-contained folder (~260 MB) with its own Python 3.12 and dependencies, the app, an optional copy of llama.cpp, and settings that use folder-relative paths. Start it with `LLM Inference Manager.vbs` (no console) or `run.bat`. Add `--force` to rebuild; your portable settings and profiles are kept. The first launch can take 30–40 s while Windows Defender scans the new files.
+
 ### 4. First-time setup in the UI
 
 1. **Settings**: check the `llama-server.exe` path and add your model folders, one per line. Folders are scanned recursively.
@@ -182,6 +190,24 @@ uv run python examples/two_agents.py --planner qwen3.5-4b --writer gemma-e2b
 
 Requests to different models run in parallel, since each model is its own process; they share the GPU's compute. With **auto-load** on, a request that names an unloaded model loads it first. The llama.cpp web chat UI is available at `http://127.0.0.1:9931`.
 
+## Multi-agent examples
+
+[`examples/multi_agent_coding/`](examples/multi_agent_coding/) is a hands-on comparison of agent patterns on one coding problem set: 5 spec-heavy Python tasks, graded by 40 hidden tests no agent sees. Each exercise has a CLI and an IBM Carbon–style web UI with a live agent timeline.
+
+| Exercise | Pattern |
+|---|---|
+| [`01_code_review/`](examples/multi_agent_coding/01_code_review/) | **Baseline** (coder alone) vs. **generator–critic** (coder + reviewer with a structured JSON verdict) |
+| [`02_code_test_exec/`](examples/multi_agent_coding/02_code_test_exec/) | **Tool use**: tester writes tests, the code is **executed**, the coder fixes or disputes, an arbiter rules; agents are scored against a reference |
+
+Results on an 8 GB GPU (hidden tests passed):
+
+| Coder | Baseline | + Review | + Tests & fix |
+|---|---|---|---|
+| Gemma 4 E2B (~2B effective) | 70% | **98%** | 82–90% |
+| Qwen3.5-4B (4B) | 80% | 95% | – |
+
+A second agent adds 15–28 points, and review closes most of the gap between a ~2B and a 4B coder. Test execution adds proof (it caught an infinite loop), but a small tester's wrong tests become the new bottleneck. The details, caveats and observed LLM limitations are in the [example README](examples/multi_agent_coding/README.md).
+
 ## Configuration
 
 All settings can be edited in the UI and are saved to `data/settings.json`.
@@ -224,8 +250,14 @@ app/
 ├── gpu.py        nvidia-smi / RAM stats
 ├── config.py     paths and settings
 └── static/       UI (Alpine.js, vendored, no build step)
+tools/
+└── build_portable.py      self-contained Windows folder (bundled Python + optional llama.cpp)
 examples/
-└── two_agents.py two agents, each on its own per-model endpoint
+├── two_agents.py          two agents, each on its own per-model endpoint
+└── multi_agent_coding/    baseline vs. review vs. review + test execution (CLI + web UI)
+    ├── common.py, ui_kit/ shared agent helper (retries, schemas, test runners) and Carbon-style UI kit
+    ├── 01_code_review/
+    └── 02_code_test_exec/
 ```
 
 ## Tips for 8 GB GPUs

@@ -136,8 +136,8 @@ class RouterManager:
             if self.running:
                 return
             self.last_error = ""
-            if not Path(s.llama_server_path).is_file():
-                raise RuntimeError(f"llama-server not found at '{s.llama_server_path}'. Fix it in Settings.")
+            if not Path(s.exe()).is_file():
+                raise RuntimeError(f"llama-server not found at '{s.exe()}'. Fix it in Settings.")
             if port_in_use(s.router_host, s.router_port) and not self.cleanup_orphan(s):
                 raise RuntimeError(
                     f"Port {s.router_port} is already in use (another llama-server or app?). "

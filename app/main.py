@@ -100,7 +100,7 @@ def _is_phantom(m: dict) -> bool:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    catalog.load(settings.llama_server_path)
+    catalog.load(settings.exe())
     store.write_ini()
     if settings.autostart_router:
         try:
@@ -155,7 +155,7 @@ def put_settings(body: dict[str, Any]):
     settings = new
     save_settings(settings)
     if exe_changed:
-        catalog.load(settings.llama_server_path)
+        catalog.load(settings.exe())
     return {"settings": settings.model_dump(), "router": router.status(settings)}
 
 
@@ -164,21 +164,21 @@ def put_settings(body: dict[str, Any]):
 @app.get("/api/catalog")
 def get_catalog(reload: bool = False):
     if reload or not catalog.args:
-        catalog.load(settings.llama_server_path)
+        catalog.load(settings.exe())
     return catalog.to_json()
 
 
 @app.get("/api/library")
 def library():
     t = time.time()
-    files = gguf.scan(settings.model_dirs)
+    files = gguf.scan(settings.dirs())
     used = {p.model_path.replace("\\", "/").lower(): p.id for p in store.profiles}
     out = []
     for f in files:
         d = f.to_dict()
         d["profile"] = used.get(f.path.replace("\\", "/").lower())
         out.append(d)
-    return {"dirs": settings.model_dirs, "files": out, "scan_ms": round((time.time() - t) * 1000)}
+    return {"dirs": settings.dirs(), "files": out, "scan_ms": round((time.time() - t) * 1000)}
 
 
 # -------- profiles
@@ -210,7 +210,7 @@ def preview(body: ProfileIn):
         id_error = "; ".join(x["msg"] for x in e.errors())
         p = Profile(**{**body.profile, "id": "my-model", "type": body.profile.get("type") or "llm"})
     sec, warnings = ini_section(p)
-    argv = standalone_argv(p, settings.llama_server_path or "llama-server")
+    argv = standalone_argv(p, settings.exe() or "llama-server")
     problems = validate(p) + ([id_error] if id_error else [])
     others = [q.id for q in store.profiles if q.id != (body.old_id or p.id)]
     if p.id in others:

@@ -197,7 +197,7 @@ def standalone_argv(p: Profile, exe: str, port: int = 8080, host: str = "127.0.0
 
 
 def router_argv(s: Settings) -> list[str]:
-    argv = [s.llama_server_path, "--models-preset", str(PRESET_INI),
+    argv = [s.exe(), "--models-preset", str(PRESET_INI),
             "--host", s.router_host, "--port", str(s.router_port),
             "--models-max", str(s.models_max)]
     if not s.models_autoload:

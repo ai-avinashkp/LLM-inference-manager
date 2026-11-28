@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Code + test execution</title>
+<link rel="stylesheet" href="/kit/kit.css">
+<script src="/kit/kit.js"></script>
+<script defer src="/ui/app.js"></script>
+</head>
+<body>
+<header class="cds-header">
+  <div class="cds-header__name">Multi-agent <span>practice</span></div>
+  <nav class="cds-header__nav" aria-label="Exercises">
+    <a href="http://127.0.0.1:8801/" title="opens if exercise 1's UI is running">1 · Code with review</a>
+    <a href="#" aria-current="page">2 · Code + tests</a>
+    <a href="http://127.0.0.1:8803/" title="opens if exercise 3's UI is running">3 · Debate</a>
+  </nav>
+  <div class="cds-header__end"><span id="app-dot" class="status-dot"></span><span id="app-text">checking…</span></div>
+</header>
+
+<div class="shell">
+  <aside class="side-panel" aria-label="Run settings">
+    <h2 class="section-title" style="margin-top:0">Settings</h2>
+    <div class="form-item"><label for="coder">Coder model</label><select id="coder" class="cds-select"></select></div>
+    <div class="form-item"><label for="tester">Tester model</label><select id="tester" class="cds-select"></select>
+      <div class="helper">Writes test cases from the spec only. It never sees the code.</div></div>
+    <div class="form-item">
+      <label class="cds-toggle"><input type="checkbox" id="disputes" checked> <span>Allow disputes (arbiter)</span></label>
+      <div class="helper">Off: the coder must make every test pass, even wrong ones.</div>
+    </div>
+    <div class="form-item" id="arbiter-item"><label for="arbiter">Arbiter model</label><select id="arbiter" class="cds-select"></select>
+      <div class="helper">Rules on disputed tests using the spec only.</div></div>
+    <div class="form-item"><label for="rounds">Max fix rounds</label>
+      <div class="cds-slider-row"><input type="range" id="rounds" min="1" max="5" value="3"><output id="rounds-out">3</output></div></div>
+    <div class="form-item"><label for="max-tests">Max tests per task</label>
+      <div class="cds-slider-row"><input type="range" id="max-tests" min="4" max="16" value="10"><output id="max-tests-out">10</output></div></div>
+    <div class="form-item"><label for="retries">Attempts per agent step</label>
+      <div class="cds-slider-row"><input type="range" id="retries" min="1" max="5" value="2"><output id="retries-out">2</output></div>
+      <div class="helper">1 = no retry. An unusable answer (bad JSON, code that doesn't compile, too few valid tests) is retried with the error fed back.</div></div>
+    <div class="form-item"><span class="form-label">Tasks</span><div id="task-list"></div></div>
+    <div class="form-item"><div class="helper" id="vram-note"></div></div>
+    <div class="btn-set">
+      <button class="cds-btn cds-btn--primary" id="run-btn">Run <span aria-hidden="true">▶</span></button>
+      <button class="cds-btn cds-btn--danger" id="stop-btn" hidden>Stop <span aria-hidden="true">■</span></button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <h1 class="page-title">Code + test execution</h1>
+    <p class="page-sub">Tool use with evidence. The <b>coder</b> and the <b>tester</b> work in parallel from the spec. The tests are
+      <b>actually run</b>, and the coder sees <i>expected vs. actual</i>. When the coder thinks a test is wrong, it can dispute it, and
+      an <b>arbiter</b> rules from the spec. Hidden tests and a reference solution (never shown to the agents) grade the code
+      <i>and</i> the agents: how many tester tests were really wrong, and whether the arbiter was right.</p>
+
+    <div id="notifications" aria-live="polite"></div>
+
+    <div class="kpi-row">
+      <div class="kpi"><div class="kpi__label">Hidden tests passed</div><div class="kpi__value" id="k-tests">–</div><div class="kpi__sub" id="k-tests-sub">&nbsp;</div></div>
+      <div class="kpi"><div class="kpi__label">Wrong tester tests</div><div class="kpi__value" id="k-wrong">–</div><div class="kpi__sub" id="k-wrong-sub">ground truth from reference</div></div>
+      <div class="kpi"><div class="kpi__label">Arbiter accuracy</div><div class="kpi__value" id="k-arb">–</div><div class="kpi__sub" id="k-arb-sub">&nbsp;</div></div>
+      <div class="kpi"><div class="kpi__label">Retries</div><div class="kpi__value" id="k-retries">–</div><div class="kpi__sub">unusable answers recovered</div></div>
+      <div class="kpi"><div class="kpi__label">LLM calls</div><div class="kpi__value" id="k-calls">–</div><div class="kpi__sub" id="k-tokens">&nbsp;</div></div>
+      <div class="kpi"><div class="kpi__label">Elapsed</div><div class="kpi__value" id="k-time">–</div><div class="kpi__sub" id="k-mode">&nbsp;</div></div>
+    </div>
+
+    <div class="cds-progress" id="progress" role="list"></div>
+
+    <section>
+      <div class="empty-state" id="empty">Choose models and tasks, then press <b>Run</b>.</div>
+      <div id="task-detail" hidden>
+        <h2 class="section-title" style="margin-top:0" id="task-title"></h2>
+        <div class="spec" id="task-spec"></div>
+        <div class="timeline" id="timeline"></div>
+      </div>
+    </section>
+
+    <h2 class="section-title">Results</h2>
+    <div class="cds-table-wrap"><table class="cds-table" id="results">
+      <thead><tr><th>Task</th><th>Status</th><th class="num">Hidden</th><th>Agent tests</th><th class="num">Wrong tests</th>
+        <th class="num">Disputes</th><th class="num">Arbiter</th><th class="num">Retries</th><th class="num">Calls</th><th class="num">Time</th><th>Transcript</th></tr></thead>
+      <tbody><tr><td colspan="11" class="label-01">No results yet.</td></tr></tbody>
+    </table></div>
+
+    <h2 class="section-title">History</h2>
+    <div class="cds-table-wrap"><table class="cds-table" id="history">
+      <thead><tr><th>When</th><th>Mode</th><th>Coder</th><th>Tester</th><th>Arbiter</th><th>Hidden tests</th>
+        <th class="num">Wrong tests</th><th class="num">Arbiter</th><th class="num">Retries</th><th class="num">Calls</th><th class="num">Time</th></tr></thead>
+      <tbody></tbody>
+    </table></div>
+  </main>
+</div>
+</body>
+</html>
