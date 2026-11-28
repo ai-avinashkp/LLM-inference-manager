@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Callable
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent))
+sys.path.insert(0, str(HERE.parent.parent / "shared"))  # common.py, ui_kit/
 
 from common import (Agent, AgentError, SetupError, StepInvalid, Transcript, compiles,  # noqa: E402
                     ensure_loaded, extract_code, retry_step, run_python_tests)

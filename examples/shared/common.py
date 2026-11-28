@@ -31,6 +31,25 @@ def list_models() -> list[dict]:
         raise SetupError(f"LLM Inference Manager is not running at {APP} - start it first (run.bat).") from e
 
 
+def free_vram_for(model_ids: list[str]) -> list[str]:
+    """Unload every loaded model that is NOT in model_ids (to make room). Returns what was unloaded."""
+    freed = []
+    for m in list_models():
+        if m["id"] not in model_ids and m["status"] in ("loaded", "loading", "sleeping"):
+            try:
+                httpx.post(f"{APP}/api/models/{m['id']}/unload", timeout=10)
+                freed.append(m["id"])
+            except httpx.HTTPError:
+                pass
+    if freed:
+        deadline = time.time() + 30
+        while time.time() < deadline and any(
+                m["id"] in freed and m["status"] != "unloaded" for m in list_models()):
+            time.sleep(0.5)
+        time.sleep(1.5)  # let VRAM usage settle before the next load measures free memory
+    return freed
+
+
 def ensure_loaded(model_ids: list[str], timeout: float = 300, should_stop=lambda: False) -> None:
     """Ask LLM Inference Manager to load the models (one at a time, VRAM-checked) and wait."""
     states = {m["id"]: m for m in list_models()}
@@ -123,6 +142,34 @@ def retry_step(fn, attempts: int, on_retry=lambda attempt, error: None):
     raise AgentError("step", f"gave up after {attempts} attempt(s): {last}")
 
 
+_THINK_TOKENS = ("<|channel>", "<think>")   # Gemma 4 thought channel, Qwen/DeepSeek-style think tag
+_ban_cache: dict[str, list] = {}
+
+
+def thinking_ban(model: str) -> list:
+    """logit_bias entries that stop a model from opening its hidden thinking channel.
+
+    Gemma 4 sometimes emits <|channel>thought on its own even with enable_thinking=false and
+    --reasoning off; llama.cpp then applies the JSON grammar only AFTER the thought section, so the
+    whole token budget goes into hidden reasoning and the JSON never appears. Banning the token at
+    sampling time fixes it (measured: 4/12 -> 12/12 valid replies, 4x fewer tokens).
+    Only tokens that are ONE special token in this model's vocabulary are banned."""
+    if model in _ban_cache:
+        return _ban_cache[model]
+    bans = []
+    for t in _THINK_TOKENS:
+        try:
+            ids = httpx.post(f"{APP}/m/{model}/tokenize", json={"content": t, "parse_special": True},
+                             timeout=10).json().get("tokens", [])
+        except (httpx.HTTPError, ValueError):
+            continue
+        if len(ids) == 1:
+            tid = ids[0]["id"] if isinstance(ids[0], dict) else ids[0]
+            bans.append([tid, False])
+    _ban_cache[model] = bans
+    return bans
+
+
 _TRANSIENT = (httpx.ConnectError, httpx.ReadError, httpx.RemoteProtocolError, httpx.ReadTimeout, httpx.PoolTimeout)
 
 
@@ -136,13 +183,44 @@ class Agent:
         self.last_finish = ""   # "stop" | "length" | ...
         self.last_ms = 0
         self.last_tokens = 0
+        self.strict_json = True  # structured replies via template + /completion (grammar from token 1)
 
-    def _post(self, body: dict) -> dict:
+    def _strict_json(self, chat_body: dict, schema: dict) -> str:
+        """Structured reply with the grammar enforced from the FIRST token.
+
+        On the chat endpoint, llama.cpp's Gemma 4 handler applies response_format lazily (after any
+        reasoning), so a model that starts "thinking" never produces the JSON (measured 4/12 valid).
+        Formatting the prompt with the model's own template and generating via /completion with
+        json_schema makes the reply start with '{' (measured 16/16 valid, 24 tokens on average)."""
+        try:
+            prompt = self._post({"messages": chat_body["messages"],
+                                 "chat_template_kwargs": chat_body["chat_template_kwargs"]},
+                                "/apply-template").get("prompt")
+        except AgentError:
+            prompt = None
+        if not prompt:  # server without /apply-template: fall back to the chat endpoint
+            self.strict_json = False
+            chat_body["response_format"] = {"type": "json_schema", "json_schema": {"schema": schema}}
+            data = self._post(chat_body)
+            self.last_finish = data["choices"][0].get("finish_reason") or ""
+            self.last_tokens = (data.get("usage") or {}).get("completion_tokens", 0)
+            return (data["choices"][0]["message"].get("content") or "").strip()
+        body = {"prompt": prompt, "json_schema": schema, "n_predict": chat_body["max_tokens"],
+                "temperature": chat_body["temperature"], "cache_prompt": True}
+        if chat_body.get("logit_bias"):
+            body["logit_bias"] = chat_body["logit_bias"]
+        data = self._post(body, "/completion")
+        self.last_finish = "length" if data.get("stop_type") == "limit" else "stop"
+        self.last_tokens = data.get("tokens_predicted", 0)
+        return (data.get("content") or "").strip()
+
+    def _post(self, body: dict, path: str = "/chat/completions") -> dict:
         """POST with retries for transient failures (model still loading, connection reset, timeout)."""
         delay = 2.0
+        url = f"{self.base_url}{path}" if path.startswith("/chat") else f"{APP}/m/{self.model}{path}"
         for attempt in range(1, self.retries + 1):
             try:
-                r = httpx.post(f"{self.base_url}/chat/completions", json=body, timeout=self.timeout)
+                r = httpx.post(url, json=body, timeout=self.timeout)
             except _TRANSIENT as e:
                 if attempt == self.retries:
                     raise AgentError(self.name, f"cannot reach model '{self.model}' ({type(e).__name__}). "
@@ -167,41 +245,56 @@ class Agent:
         raise AgentError(self.name, "unreachable")
 
     def ask(self, prompt: str, transcript: Transcript | None = None, schema: dict | None = None,
-            history: list[dict] | None = None, max_tokens: int | None = None) -> str:
+            history: list[dict] | None = None, max_tokens: int | None = None,
+            temperature: float | None = None) -> str:
         messages = [{"role": "system", "content": self.system}, *(history or []),
                     {"role": "user", "content": prompt}]
-        body: dict = {"messages": messages, "temperature": self.temperature,
+        body: dict = {"messages": messages,
+                      "temperature": self.temperature if temperature is None else temperature,
                       "max_tokens": max_tokens or self.max_tokens,
                       "chat_template_kwargs": {"enable_thinking": self.thinking}}
-        if schema:  # llama.cpp turns the JSON schema into a grammar
-            body["response_format"] = {"type": "json_schema", "json_schema": {"schema": schema}}
+        ban = thinking_ban(self.model) if not self.thinking else []
+        if ban:
+            body["logit_bias"] = ban
         if transcript:
             transcript.add(self.name, self.model, "input", prompt)
         t = time.time()
-        data = self._post(body)
-        try:
-            choice = data["choices"][0]
-            text = (choice["message"].get("content") or "").strip()
-        except (KeyError, IndexError, TypeError) as e:
-            raise AgentError(self.name, f"unexpected response shape: {str(data)[:200]}") from e
-        self.last_finish = choice.get("finish_reason") or ""
+        if schema and self.strict_json:
+            text = self._strict_json(body, schema)
+        else:
+            if schema:  # llama.cpp turns the JSON schema into a grammar
+                body["response_format"] = {"type": "json_schema", "json_schema": {"schema": schema}}
+            data = self._post(body)
+            try:
+                choice = data["choices"][0]
+                text = (choice["message"].get("content") or "").strip()
+            except (KeyError, IndexError, TypeError) as e:
+                raise AgentError(self.name, f"unexpected response shape: {str(data)[:200]}") from e
+            self.last_finish = choice.get("finish_reason") or ""
+            self.last_tokens = (data.get("usage") or {}).get("completion_tokens", 0)
         self.last_ms = round((time.time() - t) * 1000)
-        self.last_tokens = (data.get("usage") or {}).get("completion_tokens", 0)
         if transcript:
             transcript.add(self.name, self.model, "output", text, self.last_ms, self.last_tokens)
         return text
 
     def ask_json(self, prompt: str, schema: dict, transcript: Transcript | None = None,
-                 attempts: int = 2, max_tokens: int | None = None) -> dict:
+                 attempts: int = 2, max_tokens: int | None = None, temperature: float | None = None) -> dict:
         """Structured answer. The grammar guarantees valid JSON *while generating*, but a reply
         cut off by max_tokens is still truncated - detect that and retry with more room.
-        Inside retry_step() pass attempts=1 so the step's retry limit is the only one."""
+        Inside retry_step() pass attempts=1 so the step's retry limit is the only one.
+
+        Known small-model failure: under a JSON grammar the model can loop on whitespace and
+        never emit the object. That is reported as a distinct error so callers can retry cooler."""
         budget = max_tokens or self.max_tokens
         last_error = ""
         for attempt in range(1, attempts + 1):
             p = prompt if attempt == 1 else prompt + "\n\nBe concise: keep every text field under 40 words."
-            text = self.ask(p, transcript, schema=schema, max_tokens=budget)
-            if self.last_finish != "length":
+            temp = temperature if attempt == 1 else min(temperature if temperature is not None else self.temperature, 0.3)
+            text = self.ask(p, transcript, schema=schema, max_tokens=budget, temperature=temp)
+            if not text and self.last_tokens > 0:
+                last_error = (f"empty reply after {self.last_tokens} tokens (model spent them in a hidden "
+                              "thinking channel or looped) - retrying cooler")
+            elif self.last_finish != "length":
                 try:
                     data = json.loads(text)
                     if isinstance(data, dict):

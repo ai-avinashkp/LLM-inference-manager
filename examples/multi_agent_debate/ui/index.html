@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Multi-agent debate</title>
+<link rel="stylesheet" href="/kit/kit.css">
+<link rel="stylesheet" href="/ui/wa.css">
+<script src="/kit/kit.js"></script>
+<script defer src="/ui/app.js"></script>
+</head>
+<body>
+<header class="cds-header">
+  <div class="cds-header__name">Multi-agent <span>practice</span></div>
+  <nav class="cds-header__nav" aria-label="Exercises">
+    <a href="http://127.0.0.1:8801/" title="opens if exercise 1's UI is running">1 · Code with review</a>
+    <a href="http://127.0.0.1:8802/" title="opens if exercise 2's UI is running">2 · Code + tests</a>
+    <a href="#" aria-current="page">3 · Debate</a>
+  </nav>
+  <div class="cds-header__end"><span id="app-dot" class="status-dot"></span><span id="app-text">checking…</span></div>
+</header>
+
+<div class="shell">
+  <aside class="side-panel" aria-label="Debate settings">
+    <h2 class="section-title" style="margin-top:0">Debate settings</h2>
+    <div class="form-item"><label for="topic">Topic (a yes/no question works best)</label>
+      <textarea id="topic" class="cds-input" rows="3"></textarea></div>
+    <div class="form-item"><label for="preset">Run mode</label><select id="preset" class="cds-select"></select>
+      <div class="helper" id="preset-help"></div></div>
+    <div class="form-item"><span class="form-label">Personas (characters, not sides)</span><div id="personas"></div></div>
+    <div class="form-item"><label for="judge">Moderator model</label><select id="judge" class="cds-select"></select></div>
+
+    <h3 class="section-title" style="font-size:16px;margin:24px 0 12px">Constraints</h3>
+    <div class="form-item"><label for="turns">Arguments per agent</label>
+      <div class="cds-slider-row"><input type="range" id="turns" min="1" max="6" value="2"><output id="turns-out">2</output></div></div>
+    <div class="form-item">
+      <label class="cds-toggle"><input type="checkbox" id="sweep-on"> <span>Sweep the argument limit</span></label>
+      <input id="sweep" class="cds-input" style="margin-top:8px" placeholder="e.g. 1,2,3,4" value="1,2,3,4">
+      <div class="helper">Runs the same debate once per limit, so you can see whether more arguments change the conclusion.</div></div>
+    <div class="form-item"><label for="max-words">Max words per message</label>
+      <div class="cds-slider-row"><input type="range" id="max-words" min="40" max="250" step="10" value="110"><output id="max-words-out">110</output></div></div>
+    <div class="form-item"><label for="searches">Web searches per agent</label>
+      <div class="cds-slider-row"><input type="range" id="searches" min="0" max="4" value="2"><output id="searches-out">2</output></div>
+      <div class="helper">Wikipedia. Each agent picks its own queries.</div></div>
+    <div class="form-item"><label for="retries">Attempts per agent step</label>
+      <div class="cds-slider-row"><input type="range" id="retries" min="1" max="5" value="2"><output id="retries-out">2</output></div></div>
+    <div class="form-item"><label class="cds-toggle"><input type="checkbox" id="free-vram" checked> <span>Unload other models first</span></label></div>
+    <div class="btn-set">
+      <button class="cds-btn cds-btn--primary" id="run-btn">Start debate <span aria-hidden="true">▶</span></button>
+      <button class="cds-btn cds-btn--danger" id="stop-btn" hidden>Stop <span aria-hidden="true">■</span></button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <h1 class="page-title">Multi-agent debate</h1>
+    <p class="page-sub">Four <b>characters</b> research the topic on the web and argue under hard constraints: a limited number of
+      arguments, a word limit, a search budget, and every message must <b>@mention</b> the participant it answers and cite its sources.
+      Nobody is told which side to take. A neutral <b>moderator</b> writes the final conclusion from the transcript alone.</p>
+
+    <div id="notifications" aria-live="polite"></div>
+
+    <div class="kpi-row">
+      <div class="kpi"><div class="kpi__label">Conclusion</div><div class="kpi__value" id="k-answer">–</div><div class="kpi__sub" id="k-conf">&nbsp;</div></div>
+      <div class="kpi"><div class="kpi__label">Arguments</div><div class="kpi__value" id="k-msgs">–</div><div class="kpi__sub" id="k-words">&nbsp;</div></div>
+      <div class="kpi"><div class="kpi__label">Citations</div><div class="kpi__value" id="k-cites">–</div><div class="kpi__sub" id="k-sources">&nbsp;</div></div>
+      <div class="kpi"><div class="kpi__label">Changed their mind</div><div class="kpi__value" id="k-minds">–</div><div class="kpi__sub">in closing statements</div></div>
+      <div class="kpi"><div class="kpi__label">Rule enforcement</div><div class="kpi__value" id="k-retries">–</div><div class="kpi__sub" id="k-fixes">retries · moderator fixes</div></div>
+      <div class="kpi"><div class="kpi__label">Elapsed</div><div class="kpi__value" id="k-time">–</div><div class="kpi__sub" id="k-calls">&nbsp;</div></div>
+    </div>
+
+    <div class="cds-progress" id="debates" role="tablist"></div>
+
+    <div class="view-bar">
+      <h2 class="section-title" id="view-title">Debate</h2>
+      <div class="cds-switcher" role="tablist" aria-label="Choose a view">
+        <button role="tab" data-view="chat">💬 Chat</button>
+        <button role="tab" data-view="analysis">📊 Analysis</button>
+        <button role="tab" data-view="history">🕘 History</button>
+      </div>
+    </div>
+
+    <!-- 💬 WhatsApp-style group chat -->
+    <section id="view-chat" class="view">
+      <div class="wa">
+        <header class="wa-head">
+          <div class="wa-avatar wa-group">🗣</div>
+          <div class="wa-head__text"><div class="wa-head__title" id="wa-title">Multi-agent debate</div>
+            <div class="wa-head__sub" id="wa-sub">waiting for a debate…</div></div>
+        </header>
+        <div class="wa-messages" id="wa-messages" aria-live="polite">
+          <div class="wa-pill">Pick a topic in the settings and press <b>Start debate</b>. The agents will chat here.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 📊 detailed analysis -->
+    <section id="view-analysis" class="view" hidden>
+      <div class="empty-state" id="empty">Pick a topic and press <b>Start debate</b>.</div>
+      <div id="debate-view" hidden>
+        <div class="chat" id="chat" aria-live="polite"></div>
+        <div id="verdict"></div>
+        <h2 class="section-title">Sources found by the agents</h2>
+        <div class="source-list" id="sources"><div class="label-01">No sources yet.</div></div>
+      </div>
+      <h2 class="section-title">Effect of the argument limit</h2>
+      <div class="cds-table-wrap"><table class="cds-table" id="compare">
+        <thead><tr><th class="num">Arguments / agent</th><th>Conclusion</th><th>Confidence</th><th class="num">Consensus</th><th class="num">Disagreements</th>
+          <th class="num">Words</th><th class="num">Citations</th><th class="num">Mind changes</th><th>Strongest</th><th class="num">Retries / fixes</th><th class="num">Copies</th><th class="num">Time</th><th>Transcript</th></tr></thead>
+        <tbody><tr><td colspan="13" class="label-01">Run a debate, or a sweep, to compare.</td></tr></tbody>
+      </table></div>
+    </section>
+
+    <!-- 🕘 history -->
+    <section id="view-history" class="view" hidden>
+      <div class="cds-table-wrap"><table class="cds-table" id="history">
+        <thead><tr><th>When</th><th>Topic</th><th>Mode</th><th>Models</th><th class="num">Args / agent</th><th>Conclusion</th><th>Confidence</th><th class="num">Mind changes</th><th class="num">Time</th></tr></thead>
+        <tbody></tbody>
+      </table></div>
+    </section>
+  </main>
+</div>
+</body>
+</html>

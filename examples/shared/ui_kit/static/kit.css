@@ -180,3 +180,53 @@ details.code > summary::before { content: "▸ "; } details.code[open] > summary
   .main { padding: 16px; }
   .cds-header__nav { display: none; }
 }
+
+/* ---------------------------------------------------------- chat (debate) */
+.chat { display: flex; flex-direction: column; gap: 12px; background: var(--layer-01); padding: 16px; }
+.chat-row { display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: 12px; align-items: start; }
+.avatar { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; color: #fff;
+  font-weight: 600; font-size: 14px; letter-spacing: 0; }
+.bubble { background: var(--layer-02); border-left: 3px solid var(--bubble, var(--interactive)); padding: 12px 16px; min-width: 0; }
+.bubble__head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.bubble__name { font-weight: 600; }
+.bubble__role { color: var(--text-secondary); font-size: 12px; }
+.bubble__to { font-size: 12px; font-weight: 600; color: var(--bubble, var(--interactive)); }
+.bubble__meta { margin-left: auto; font-size: 11px; color: var(--text-helper); font-family: var(--mono); }
+.bubble__rebuts { font-size: 13px; color: var(--text-secondary); border-left: 2px solid var(--border-strong);
+  padding: 2px 0 2px 10px; margin: 4px 0 8px; font-style: italic; }
+.bubble__text { white-space: pre-wrap; word-break: break-word; line-height: 1.5; }
+.bubble__stance { margin-top: 8px; font-size: 12px; color: var(--text-helper); }
+.mention { font-weight: 600; color: var(--interactive); background: color-mix(in srgb, var(--interactive) 10%, transparent); padding: 0 2px; }
+.cite { font-family: var(--mono); font-size: 12px; text-decoration: none; padding: 0 2px; }
+.cite:hover { text-decoration: underline; }
+.sys-line { display: flex; gap: 8px; align-items: baseline; font-size: 12px; color: var(--text-secondary);
+  padding: 4px 0 4px 52px; flex-wrap: wrap; }
+.sys-line details summary { cursor: pointer; color: var(--link); }
+.sys-line ul { margin: 4px 0 0; padding-left: 18px; }
+.round-divider { display: flex; align-items: center; gap: 12px; font-size: 12px; letter-spacing: .32px;
+  color: var(--text-helper); text-transform: uppercase; margin: 8px 0; }
+.round-divider::before, .round-divider::after { content: ""; flex: 1; border-top: 1px solid var(--border-subtle); }
+.typing { padding-left: 52px; display: flex; gap: 8px; align-items: center; color: var(--text-secondary); font-size: 13px; }
+.verdict { background: var(--layer-01); border-top: 4px solid var(--support-success); padding: 24px; margin-top: 1px; }
+.verdict__answer { font-size: 32px; font-weight: 300; text-transform: uppercase; margin: 4px 0 8px; }
+.verdict__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 24px; margin-top: 16px; }
+.verdict ul { margin: 6px 0 0; padding-left: 18px; }
+.source-list { background: var(--layer-01); padding: 8px 16px; }
+.source { padding: 8px 0; border-bottom: 1px solid var(--border-subtle); font-size: 13px; }
+.source:last-child { border-bottom: 0; }
+.source:target { background: color-mix(in srgb, var(--support-warning) 25%, transparent); }
+.persona-card { border: 1px solid var(--border-subtle); padding: 8px 12px; margin-bottom: 8px; }
+.persona-card summary { cursor: pointer; display: flex; align-items: center; gap: 8px; }
+.persona-card .cds-input, .persona-card .cds-select { margin-top: 6px; }
+textarea.cds-input { height: auto; min-height: 64px; padding: 8px 16px; resize: vertical; font: inherit; }
+
+/* ---------------------------------------------------------- content switcher (view toggle) */
+.view-bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin: 8px 0 16px; }
+.view-bar .section-title { margin: 0; }
+.cds-switcher { display: inline-flex; border: 1px solid var(--text-primary); }
+.cds-switcher button { font: inherit; font-size: 14px; height: 40px; padding: 0 16px; border: 0; background: transparent;
+  color: var(--text-secondary); cursor: pointer; border-left: 1px solid var(--border-subtle); }
+.cds-switcher button:first-child { border-left: 0; }
+.cds-switcher button:hover { background: var(--layer-accent); color: var(--text-primary); }
+.cds-switcher button[aria-selected="true"] { background: var(--text-primary); color: var(--background); }
+.cds-switcher button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }

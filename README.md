@@ -206,6 +206,8 @@ Results on an 8 GB GPU (hidden tests passed):
 | Gemma 4 E2B (~2B effective) | 70% | **98%** | 82–90% |
 | Qwen3.5-4B (4B) | 80% | 95% | – |
 
+[`examples/multi_agent_debate/`](examples/multi_agent_debate/) has **4 characters debate a topic**. Each researches on its own (Wikipedia), and they argue under enforced constraints: an argument limit, an @mention of the addressee via a grammar pattern, citations, and a word limit. A neutral moderator writes the conclusion. It runs as 1 Gemma E2B with 4 parallel slots (2 GB, 347 tok/s for 4 agents, versus 7 GB and 138 tok/s for 4 separate copies) or as sequential Qwen personas, with a chat UI. Sweeping the argument limit from 1 to 4 left the conclusion unchanged; more arguments added evidence and surfaced more disagreements.
+
 A second agent adds 15–28 points, and review closes most of the gap between a ~2B and a 4B coder. Test execution adds proof (it caught an infinite loop), but a small tester's wrong tests become the new bottleneck. The details, caveats and observed LLM limitations are in the [example README](examples/multi_agent_coding/README.md).
 
 ## Configuration
@@ -254,10 +256,11 @@ tools/
 └── build_portable.py      self-contained Windows folder (bundled Python + optional llama.cpp)
 examples/
 ├── two_agents.py          two agents, each on its own per-model endpoint
-└── multi_agent_coding/    baseline vs. review vs. review + test execution (CLI + web UI)
-    ├── common.py, ui_kit/ shared agent helper (retries, schemas, test runners) and Carbon-style UI kit
-    ├── 01_code_review/
-    └── 02_code_test_exec/
+├── shared/                agent helper (strict JSON, retries, test runners), web search, Carbon-style UI kit
+├── multi_agent_coding/    baseline vs. review vs. review + test execution (CLI + web UI)
+│   ├── 01_code_review/
+│   └── 02_code_test_exec/
+└── multi_agent_debate/    4 characters research, argue under constraints, moderator concludes (chat UI)
 ```
 
 ## Tips for 8 GB GPUs

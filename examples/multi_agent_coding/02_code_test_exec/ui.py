@@ -14,7 +14,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent))
+sys.path.insert(0, str(HERE.parent.parent / "shared"))  # common.py, ui_kit/
 
 from common import list_models  # noqa: E402
 from engine import TASKS, Config, run  # noqa: E402

@@ -10,11 +10,13 @@ Small local LLMs write Python functions for 5 spec-heavy tasks, scored by **40 h
 
 ```
 multi_agent_coding/
-├── common.py            Agent helper: per-model endpoint, JSON-schema output, bounded retries,
-│                        sandboxed test runners, code extraction, transcripts
-├── ui_kit/              shared web UI (FastAPI + IBM Carbon–style CSS/JS, no build step)
 ├── 01_code_review/      engine.py · run.py (CLI) · ui.py (web, :8801) · tasks.py (specs + hidden tests)
 └── 02_code_test_exec/   engine.py · run.py (CLI) · ui.py (web, :8802) · reference.py (grader-only)
+
+../shared/               used by every example:
+├── common.py            Agent helper: per-model endpoint, strict JSON (grammar from the first token),
+│                        bounded retries, sandboxed test runners, code extraction, transcripts
+└── ui_kit/              shared web UI (FastAPI + IBM Carbon–style CSS/JS, no build step)
 ```
 
 ## Quick start
